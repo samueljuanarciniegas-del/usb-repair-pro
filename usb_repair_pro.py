@@ -1,5 +1,5 @@
 """USB REPAIR PRO 1.0 - Windows 10/11 x64. Solo biblioteca estándar."""
-import ctypes, json, os, queue, subprocess, sys, tempfile, threading
+import ctypes, hashlib, json, mmap, os, queue, shutil, subprocess, sys, tempfile, threading, time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
@@ -44,11 +44,89 @@ def is_admin():
     return bool(ctypes.windll.shell32.IsUserAnAdmin())
 
 
+CHUNK = 4 * 1024**2
+
+
+def raw_io(path, buf, write):
+    """Escribe o lee un bloque directamente en la unidad, sin la caché de Windows."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    handle = k.CreateFileW(path, 0x40000000 if write else 0x80000000, 1, None,
+                           1 if write else 3, 0xA0000000 if write else 0x20000000, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        done = ctypes.c_ulong()
+        data = (ctypes.c_char * CHUNK).from_buffer(buf)
+        call = k.WriteFile if write else k.ReadFile
+        ok = call(ctypes.c_void_p(handle), data, CHUNK, ctypes.byref(done), None)
+        if not ok or done.value != CHUNK:
+            raise OSError(f"error de {'escritura' if write else 'lectura'} {ctypes.get_last_error()}")
+    finally:
+        del data
+        k.CloseHandle(ctypes.c_void_p(handle))
+
+
+def storage_test(root, limit, stop, log):
+    """Llena espacio libre con datos únicos, los relee y borra solo lo que creó."""
+    blocks = max(0, min(limit or 10**18, shutil.disk_usage(root).free - 16 * 1024**2)) // CHUNK
+    if not blocks:
+        log("No hay espacio libre suficiente para la prueba.")
+        return
+    folder = tempfile.mkdtemp(prefix="_PRUEBA_USBRP_", dir=root)
+    nonce, buf = os.urandom(16), mmap.mmap(-1, CHUNK)
+    pattern = lambda i: hashlib.shake_128(nonce + i.to_bytes(8, "little")).digest(CHUNK)
+    name = lambda i: os.path.join(folder, f"{i:07d}.bin")
+    written = good = bad = 0
+    try:
+        start = time.time()
+        for i in range(blocks):
+            if stop.is_set():
+                break
+            buf[:] = pattern(i)
+            try:
+                raw_io(name(i), buf, True)
+            except OSError as e:
+                log(f"Fallo al escribir: {e}")
+                bad += 1
+                break
+            written += 1
+            if written % 64 == 0 or written == blocks:
+                log(f"Escrito {written * 4} de {blocks * 4} MB ({written * 4 / max(time.time() - start, .1):.0f} MB/s)")
+        start = time.time()
+        for i in range(written):
+            if stop.is_set():
+                break
+            try:
+                raw_io(name(i), buf, False)
+                if buf[:] == pattern(i):
+                    good += 1
+                else:
+                    bad += 1
+            except OSError as e:
+                log(str(e))
+                bad += 1
+            if (i + 1) % 64 == 0 or i + 1 == written:
+                log(f"Verificado {(i + 1) * 4} de {written * 4} MB ({(i + 1) * 4 / max(time.time() - start, .1):.0f} MB/s)")
+        log(f"Correctos: {good * 4} MB. Bloques con fallo: {bad}.")
+        if stop.is_set():
+            log("Prueba CANCELADA: resultado incompleto.")
+        elif bad:
+            log("FALLÓ: la memoria está dañada o su capacidad puede ser falsa.")
+        else:
+            log("Sin errores en la zona probada.")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        if os.path.exists(folder):
+            log(f"No se pudo borrar {folder}; bórrala a mano.")
+
+
 class App:
     def __init__(self, root):
         self.root, self.drives, self.busy = root, [], False
+        self.stop = threading.Event()
         self.q = queue.Queue()
-        root.title("USB REPAIR PRO 1.1" + (" (Administrador)" if is_admin() else ""))
+        root.title("USB REPAIR PRO 1.2" + (" (Administrador)" if is_admin() else ""))
         root.geometry("920x540")
         root.minsize(700, 450)
         cols = ("Unidad", "Modelo", "Etiqueta", "Sistema", "Capacidad", "Libre", "Estado")
@@ -70,6 +148,10 @@ class App:
             b.grid(row=0, column=i, sticky="ew", padx=2)
             bar.columnconfigure(i, weight=1)
             self.buttons.append(b)
+        b = ttk.Button(bar, text="Verificar almacenamiento", command=self.check_storage)
+        b.grid(row=1, column=0, columnspan=2, sticky="ew", padx=2, pady=4)
+        self.buttons.append(b)
+        ttk.Button(bar, text="Cancelar prueba", command=self.stop.set).grid(row=1, column=2, sticky="ew", padx=2)
         self.fs = tk.StringVar(value="exFAT")
         ttk.Combobox(bar, textvariable=self.fs, values=("exFAT", "NTFS", "FAT32"),
                      state="readonly", width=8).grid(row=1, column=5, pady=4)
@@ -141,13 +223,13 @@ class App:
             self.write(f"Unidades USB detectadas: {len(found)}")
         self.start(job)
 
-    def selected(self, need_letter=True):
+    def selected(self, need_letter=True, need_admin=True):
         """Devuelve la unidad elegida; pide permisos de administrador si faltan."""
         sel = self.tree.selection()
         if self.busy or not sel:
             messagebox.showinfo("USB REPAIR PRO", "Selecciona una unidad USB.")
             return None
-        if not is_admin():
+        if need_admin and not is_admin():
             if messagebox.askyesno("Permisos", "Esta acción necesita permisos de administrador. ¿Reabrir como administrador?"):
                 os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
                 args = "" if getattr(sys, "frozen", False) else f'"{os.path.abspath(__file__)}"'
@@ -183,6 +265,17 @@ class App:
             build()
             self.q.put(("drives", list_drives()))
         self.start(job)
+
+    def check_storage(self):
+        d = self.selected(need_admin=False)
+        if not d:
+            return
+        full = messagebox.askyesnocancel("Verificar almacenamiento", "Sí: prueba COMPLETA del espacio libre (puede tardar horas).\nNo: prueba rápida de 1 GB (no detecta capacidad falsa).\n\nTus archivos no se borran, pero copia antes lo importante.")
+        if full is None:
+            return
+        self.stop.clear()
+        self.action(d, "Verificación de almacenamiento",
+                    lambda: storage_test(d["letter"] + ":\\", None if full else 1024**3, self.stop, self.write))
 
     def diagnose(self):
         d = self.selected()
