@@ -13,7 +13,12 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $r=@(Get-Disk | Where-Object {$_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot} | ForEach-Object {
  $d=$_
- Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object {$_.DriveLetter} | ForEach-Object {
+ $parts=@(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object {$_.DriveLetter})
+ if(-not $parts){
+  [pscustomobject]@{letter="";disk=$d.Number;id="$($d.UniqueId)|";model="$($d.FriendlyName)";label="";fs="Sin letra";
+   size=$d.Size;free=0;health="$($d.OperationalStatus)";ro=[bool]$d.IsReadOnly}
+ }
+ $parts | ForEach-Object {
   $v=Get-Volume -Partition $_
   [pscustomobject]@{letter="$($_.DriveLetter)";disk=$d.Number;id="$($d.UniqueId)|$($v.UniqueId)";
    model="$($d.FriendlyName)";label="$($v.FileSystemLabel)";fs="$($v.FileSystem)";
@@ -32,7 +37,7 @@ def list_drives():
     data = json.loads(p.stdout.decode("utf-8-sig").strip() or "[]")
     data = data if isinstance(data, list) else [data]
     system = os.environ.get("SystemDrive", "C:")[0].upper()
-    return [d for d in data if len(d["letter"]) == 1 and d["letter"].upper() != system]
+    return [d for d in data if d["letter"].upper() != system]
 
 
 def is_admin():
@@ -43,8 +48,8 @@ class App:
     def __init__(self, root):
         self.root, self.drives, self.busy = root, [], False
         self.q = queue.Queue()
-        root.title("USB REPAIR PRO 1.0" + (" (Administrador)" if is_admin() else ""))
-        root.geometry("820x540")
+        root.title("USB REPAIR PRO 1.1" + (" (Administrador)" if is_admin() else ""))
+        root.geometry("920x540")
         root.minsize(700, 450)
         cols = ("Unidad", "Modelo", "Etiqueta", "Sistema", "Capacidad", "Libre", "Estado")
         self.tree = ttk.Treeview(root, columns=cols, show="headings", height=6, selectmode="browse")
@@ -58,7 +63,8 @@ class App:
         self.buttons = []
         actions = (("Actualizar", self.refresh), ("Diagnosticar", self.diagnose),
                    ("Reparar errores", self.repair), ("Mostrar ocultos", self.unhide),
-                   ("Quitar protección", self.unprotect), ("Formatear", self.format))
+                   ("Quitar protección", self.unprotect), ("Formatear", self.format),
+                   ("Reconstruir", self.rebuild))
         for i, (text, cmd) in enumerate(actions):
             b = ttk.Button(bar, text=text, command=cmd)
             b.grid(row=0, column=i, sticky="ew", padx=2)
@@ -124,7 +130,7 @@ class App:
         for i, d in enumerate(drives):
             state = d["health"] + (" / solo lectura" if d["ro"] else "")
             self.tree.insert("", "end", iid=str(i), values=(
-                d["letter"] + ":", d["model"], d["label"], d["fs"] or "RAW",
+                d["letter"] + ":" if d["letter"] else "-", d["model"], d["label"], d["fs"] or "RAW",
                 gb(d["size"]), gb(d["free"]), state))
 
     def refresh(self):
@@ -135,7 +141,7 @@ class App:
             self.write(f"Unidades USB detectadas: {len(found)}")
         self.start(job)
 
-    def selected(self):
+    def selected(self, need_letter=True):
         """Devuelve la unidad elegida; pide permisos de administrador si faltan."""
         sel = self.tree.selection()
         if self.busy or not sel:
@@ -148,12 +154,16 @@ class App:
                 if ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, args, None, 1) > 32:
                     self.root.destroy()
             return None
-        return self.drives[int(sel[0])]
+        d = self.drives[int(sel[0])]
+        if need_letter and not d["letter"]:
+            messagebox.showinfo("Sin letra", "Esta unidad no tiene letra. Usa Reconstruir (borra todo).")
+            return None
+        return d
 
     def verify(self, d):
         """La letra debe seguir siendo el mismo dispositivo USB."""
         for now in list_drives():
-            if now["letter"] == d["letter"] and now["id"] == d["id"]:
+            if all(now[k] == d[k] for k in ("letter", "id", "disk", "size")):
                 return now
         raise RuntimeError("La unidad cambió o se desconectó. Pulsa Actualizar.")
 
@@ -168,7 +178,7 @@ class App:
 
     def action(self, d, title, build):
         def job():
-            self.write(f"--- {title} en {d['letter']}: ---")
+            self.write(f"--- {title}: disco {d['disk']} {d['letter']} ---")
             self.verify(d)
             build()
             self.q.put(("drives", list_drives()))
@@ -207,6 +217,32 @@ class App:
                 os.remove(path)
         self.action(d, "Quitar protección", build)
 
+    def rebuild(self):
+        d = self.selected(need_letter=False)
+        if not d:
+            return
+        fs, size = self.fs.get(), d["size"] or 0
+        if not size:
+            messagebox.showerror("Sin capacidad", "La unidad informa 0 GB: posible daño físico.")
+            return
+        if fs == "FAT32" and size > 32 * 1024**3:
+            messagebox.showerror("FAT32", "Para más de 32 GB usa exFAT o NTFS.")
+            return
+        typed = simpledialog.askstring("BORRARÁ TODO EL DISCO", f"Se borrarán TODAS las particiones y datos de:\n{d['model']} ({size / 1024**3:.1f} GB), disco {d['disk']}.\nEscribe BORRAR para confirmar:")
+        if (typed or "").strip().upper() != "BORRAR":
+            return
+
+        def build():
+            fd, path = tempfile.mkstemp(suffix=".txt")
+            with os.fdopen(fd, "w") as f:
+                f.write(f"select disk {int(d['disk'])}\nattributes disk clear readonly\nclean\n"
+                        f"create partition primary\nformat fs={fs.lower()} quick label=USB\nassign\n")
+            try:
+                self.run([os.path.join(SYS32, "diskpart.exe"), "/s", path])
+            finally:
+                os.remove(path)
+        self.action(d, "Reconstruir unidad", build)
+
     def format(self):
         d = self.selected()
         if not d:
@@ -218,10 +254,8 @@ class App:
         typed = simpledialog.askstring("BORRARÁ TODO", f"Se borrarán TODOS los datos de {letter}: ({d['model']}, {d['label']}).\nEscribe la letra {letter} para confirmar:")
         if (typed or "").strip().upper() != letter.upper():
             return
-        cmd = (f"$ErrorActionPreference='Stop'; Format-Volume -DriveLetter {letter} "
-               f"-FileSystem {fs} -NewFileSystemLabel USB -Force -Confirm:$false")
-        self.action(d, f"Formato {fs}",
-                    lambda: self.run([PS, "-NoProfile", "-NonInteractive", "-Command", cmd]))
+        self.action(d, f"Formato {fs}", lambda: self.run(
+            [os.path.join(SYS32, "format.com"), letter + ":", f"/FS:{fs}", "/Q", "/V:USB", "/Y"]))
 
 
 if __name__ == "__main__":
