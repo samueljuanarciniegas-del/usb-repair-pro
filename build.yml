@@ -1,0 +1,24 @@
+name: Compilar USB REPAIR PRO
+on: [push, workflow_dispatch]
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: pip install pyinstaller==6.11.1
+      - run: pyinstaller --onefile --windowed --name USB_REPAIR_PRO usb_repair_pro.py
+      - name: Prueba de arranque
+        shell: pwsh
+        run: |
+          $p = Start-Process .\dist\USB_REPAIR_PRO.exe -ArgumentList '--selftest' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "La prueba fallo con codigo $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: USB_REPAIR_PRO
+          path: dist/USB_REPAIR_PRO.exe
+          if-no-files-found: error
