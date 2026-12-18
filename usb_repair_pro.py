@@ -250,13 +250,29 @@ class App:
         raise RuntimeError("La unidad cambió o se desconectó. Pulsa Actualizar.")
 
     def run(self, args):
+        """Ejecuta una herramienta y detiene la operación si informa un fallo."""
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, encoding="oem",
                              errors="replace", creationflags=NOWIN)
+        output = []
         for line in p.stdout:
             if line.strip():
+                output.append(line.rstrip())
                 self.write(line)
-        self.write(f"Finalizado (código {p.wait()}).")
+        code = p.wait()
+        self.write(f"Finalizado (código {code}).")
+        joined = "\\n".join(output).casefold()
+        failure_markers = (
+            "no se encontró ninguna extensión disponible",
+            "no se encontro ninguna extension disponible",
+            "el medio no es válido", "el medio no es valido",
+            "error de formato", "diskpart ha encontrado un error",
+            "virtual disk service error", "error del servicio de disco virtual",
+            "acceso denegado", "access is denied",
+        )
+        if code != 0 or any(marker in joined for marker in failure_markers):
+            raise RuntimeError("Windows informó un error. Se detuvo la operación para evitar continuar sobre una unidad que no pudo prepararse. Revisa el registro anterior.")
+        return output
 
     def action(self, d, title, build):
         def job():
@@ -329,7 +345,7 @@ class App:
             fd, path = tempfile.mkstemp(suffix=".txt")
             with os.fdopen(fd, "w") as f:
                 f.write(f"select disk {int(d['disk'])}\nattributes disk clear readonly\nclean\n"
-                        f"create partition primary\nformat fs={fs.lower()} quick label=USB\nassign\n")
+                        f"convert mbr\ncreate partition primary\nformat fs={fs.lower()} quick label=USB\nassign\n")
             try:
                 self.run([os.path.join(SYS32, "diskpart.exe"), "/s", path])
             finally:
