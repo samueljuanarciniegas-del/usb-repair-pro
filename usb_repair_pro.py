@@ -1,4 +1,4 @@
-"""USB REPAIR PRO 1.0 - Windows 10/11 x64. Solo biblioteca estándar."""
+"""USB & DISK REPAIR PRO - Windows 10/11 x64. Diagnóstico de unidades de datos."""
 import ctypes, hashlib, json, mmap, os, queue, shutil, subprocess, sys, tempfile, threading, time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
@@ -7,21 +7,21 @@ SYS32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
 PS = os.path.join(SYS32, "WindowsPowerShell", "v1.0", "powershell.exe")
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-# Solo discos por bus USB que no sean de sistema ni de arranque
+# Discos USB, HDD y SSD de datos. Se excluyen discos de sistema y arranque por seguridad.
 QUERY = r"""
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
-$r=@(Get-Disk | Where-Object {$_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot} | ForEach-Object {
+$r=@(Get-Disk | Where-Object {-not $_.IsSystem -and -not $_.IsBoot -and $_.OperationalStatus -ne 'Offline'} | ForEach-Object {
  $d=$_
  $parts=@(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object {$_.DriveLetter})
  if(-not $parts){
-  [pscustomobject]@{letter="";disk=$d.Number;id="$($d.UniqueId)|";model="$($d.FriendlyName)";label="";fs="Sin letra";
+  [pscustomobject]@{letter="";disk=$d.Number;id="$($d.UniqueId)|";model="$($d.FriendlyName)";bus="$($d.BusType)";label="";fs="Sin letra";
    size=$d.Size;free=0;health="$($d.OperationalStatus)";ro=[bool]$d.IsReadOnly}
  }
  $parts | ForEach-Object {
   $v=Get-Volume -Partition $_
   [pscustomobject]@{letter="$($_.DriveLetter)";disk=$d.Number;id="$($d.UniqueId)|$($v.UniqueId)";
-   model="$($d.FriendlyName)";label="$($v.FileSystemLabel)";fs="$($v.FileSystem)";
+   model="$($d.FriendlyName)";bus="$($d.BusType)";label="$($v.FileSystemLabel)";fs="$($v.FileSystem)";
    size=$v.Size;free=$v.SizeRemaining;health="$($v.HealthStatus)";ro=[bool]$d.IsReadOnly}
  }})
 ConvertTo-Json -InputObject $r -Compress
@@ -126,12 +126,12 @@ class App:
         self.root, self.drives, self.busy = root, [], False
         self.stop = threading.Event()
         self.q = queue.Queue()
-        root.title("USB REPAIR PRO 1.2" + (" (Administrador)" if is_admin() else ""))
+        root.title("USB & DISK REPAIR PRO 2.0" + (" (Administrador)" if is_admin() else ""))
         root.geometry("920x540")
         root.minsize(700, 450)
-        cols = ("Unidad", "Modelo", "Etiqueta", "Sistema", "Capacidad", "Libre", "Estado")
+        cols = ("Unidad", "Tipo", "Modelo", "Etiqueta", "Sistema", "Capacidad", "Libre", "Estado")
         self.tree = ttk.Treeview(root, columns=cols, show="headings", height=6, selectmode="browse")
-        for c, w in zip(cols, (60, 200, 120, 80, 90, 90, 110)):
+        for c, w in zip(cols, (55, 65, 170, 100, 75, 85, 85, 110)):
             self.tree.heading(c, text=c)
             self.tree.column(c, width=w)
         self.tree.pack(fill="x", padx=10, pady=10)
@@ -139,7 +139,7 @@ class App:
         bar = ttk.Frame(root)
         bar.pack(fill="x", padx=10)
         self.buttons = []
-        actions = (("Actualizar", self.refresh), ("Diagnosticar", self.diagnose),
+        actions = (("Actualizar", self.refresh), ("Analizar disco", self.diagnose),
                    ("Reparar errores", self.repair), ("Mostrar ocultos", self.unhide),
                    ("Quitar protección", self.unprotect), ("Formatear", self.format),
                    ("Reconstruir", self.rebuild))
@@ -212,7 +212,7 @@ class App:
         for i, d in enumerate(drives):
             state = d["health"] + (" / solo lectura" if d["ro"] else "")
             self.tree.insert("", "end", iid=str(i), values=(
-                d["letter"] + ":" if d["letter"] else "-", d["model"], d["label"], d["fs"] or "RAW",
+                d["letter"] + ":" if d["letter"] else "-", d.get("bus", "—"), d["model"], d["label"], d["fs"] or "RAW",
                 gb(d["size"]), gb(d["free"]), state))
 
     def refresh(self):
@@ -220,14 +220,14 @@ class App:
             self.q.put(("drives", []))
             found = list_drives()
             self.q.put(("drives", found))
-            self.write(f"Unidades USB detectadas: {len(found)}")
+            self.write(f"Unidades de datos detectadas (USB/HDD/SSD): {len(found)}")
         self.start(job)
 
     def selected(self, need_letter=True, need_admin=True):
         """Devuelve la unidad elegida; pide permisos de administrador si faltan."""
         sel = self.tree.selection()
         if self.busy or not sel:
-            messagebox.showinfo("USB REPAIR PRO", "Selecciona una unidad USB.")
+            messagebox.showinfo("USB REPAIR PRO", "Selecciona una unidad USB, HDD o SSD de datos.")
             return None
         if need_admin and not is_admin():
             if messagebox.askyesno("Permisos", "Esta acción necesita permisos de administrador. ¿Reabrir como administrador?"):
@@ -238,7 +238,7 @@ class App:
             return None
         d = self.drives[int(sel[0])]
         if need_letter and not d["letter"]:
-            messagebox.showinfo("Sin letra", "Esta unidad no tiene letra. Usa Reconstruir (borra todo).")
+            messagebox.showinfo("Sin letra", "Esta unidad no tiene letra. Reconstruirla borrará todas sus particiones y datos.")
             return None
         return d
 
@@ -280,12 +280,12 @@ class App:
     def diagnose(self):
         d = self.selected()
         if d:
-            self.action(d, "Diagnóstico (sin cambios)",
-                        lambda: self.run([os.path.join(SYS32, "chkdsk.exe"), d["letter"] + ":"]))
+            self.action(d, "Análisis del sistema de archivos",
+                        lambda: self.run([os.path.join(SYS32, "chkdsk.exe"), d["letter"] + ":", "/scan"]))
 
     def repair(self):
         d = self.selected()
-        if d and messagebox.askyesno("Reparar", "Cierra los archivos de la USB. Si tiene datos importantes, cópialos antes: reparar puede modificarlos. ¿Continuar?"):
+        if d and messagebox.askyesno("Reparar", "Cierra los archivos de esta unidad. Haz copia de seguridad antes: CHKDSK /f puede modificar el sistema de archivos. ¿Continuar?"):
             self.action(d, "Reparación",
                         lambda: self.run([os.path.join(SYS32, "chkdsk.exe"), d["letter"] + ":", "/f", "/x"]))
 
