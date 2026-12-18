@@ -6,7 +6,8 @@ Herramienta para Windows 10 y 11 para diagnosticar y reparar unidades de almacen
 - Detecta unidades USB, HDD y SSD que no sean el disco del sistema ni el de arranque.
 - Muestra letra, tipo de conexión, modelo, sistema de archivos, capacidad, espacio libre y estado informado por Windows.
 - Analiza el sistema de archivos con CHKDSK (modo de análisis).
-- Repara errores lógicos con CHKDSK /f /x, previa confirmación.
+- Repara errores lógicos en volúmenes reconocidos con CHKDSK /f /x, previa confirmación.
+- Incluye diagnóstico de unidades RAW: vuelve a comprobar la unidad y explica por qué CHKDSK no puede reparar un volumen RAW. Si sigue en RAW, pregunta antes de abrir la reconstrucción destructiva.
 - Permite mostrar archivos ocultos y de sistema.
 - Permite quitar el atributo de solo lectura por software.
 - Puede formatear o reconstruir una unidad que no tenga partición utilizable.
@@ -15,6 +16,7 @@ Herramienta para Windows 10 y 11 para diagnosticar y reparar unidades de almacen
 ## Seguridad importante
 - El programa excluye el disco que contiene Windows y el disco de arranque para reducir el riesgo de dañar el equipo.
 - Formatear o reconstruir elimina los datos de la unidad seleccionada. No lo hagas sin copia de seguridad.
+- Una unidad RAW no siempre puede repararse sin pérdida. La opción RAW no formatea ni reconstruye automáticamente: si sigue RAW, pide confirmación antes de ofrecer reconstrucción. Si necesitas archivos, cancela y usa recuperación de datos primero.
 - CHKDSK puede modificar el sistema de archivos. Si la unidad hace ruidos extraños, desaparece, se desconecta o contiene datos irremplazables, deja de usarla y considera recuperación profesional antes de repararla.
 - Quitar atributos ocultos no elimina malware.
 - Quitar solo lectura por software no puede reparar un bloqueo físico o un dispositivo cuya memoria se haya puesto en modo protegido por desgaste.
