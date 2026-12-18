@@ -161,6 +161,7 @@ class App:
         self.monitor_button = ttk.Button(bar, text="Iniciar vigilancia", command=self.toggle_monitor)
         self.monitor_button.grid(row=1, column=1, sticky="ew", padx=2, pady=4)
         ttk.Button(bar, text="Ver historial", command=self.show_history).grid(row=1, column=2, sticky="ew", padx=2, pady=4)
+        ttk.Button(bar, text="Borrar historial", command=self.clear_history).grid(row=1, column=3, sticky="ew", padx=2, pady=4)
         ttk.Button(bar, text="Cancelar prueba", command=self.stop.set).grid(row=1, column=3, sticky="ew", padx=2)
         self.fs = tk.StringVar(value="exFAT")
         ttk.Combobox(bar, textvariable=self.fs, values=("exFAT", "NTFS", "FAT32"),
@@ -258,6 +259,25 @@ class App:
                 self.record_history("Error de vigilancia", details=str(exc))
                 self.q.put(("log", f"Error de vigilancia: {exc}"))
             self.monitor_stop.wait(30)
+
+    def clear_history(self):
+        if not os.path.exists(self.history_path):
+            messagebox.showinfo("Historial", "No hay historial guardado para borrar.")
+            return
+        if not messagebox.askyesno("Borrar historial completo",
+            "¿Seguro que quieres borrar TODOS los registros históricos guardados? Esta acción no se puede deshacer. La vigilancia seguirá funcionando y creará nuevos registros."):
+            return
+        try:
+            with self.history_lock:
+                if os.path.exists(self.history_path):
+                    os.remove(self.history_path)
+                tmp = self.history_path + ".tmp"
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            self.write("Historial borrado por solicitud del usuario.")
+            messagebox.showinfo("Historial", "Se borró el historial guardado. La vigilancia puede seguir registrando eventos nuevos.")
+        except Exception as exc:
+            messagebox.showerror("Historial", f"No se pudo borrar el historial: {exc}")
 
     def show_history(self):
         win = tk.Toplevel(self.root)
