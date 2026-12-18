@@ -140,7 +140,7 @@ class App:
         bar.pack(fill="x", padx=10)
         self.buttons = []
         actions = (("Actualizar", self.refresh), ("Analizar disco", self.diagnose),
-                   ("Reparar errores", self.repair), ("Mostrar ocultos", self.unhide),
+                   ("Reparar errores", self.repair), ("Reparar RAW", self.repair_raw), ("Mostrar ocultos", self.unhide),
                    ("Quitar protección", self.unprotect), ("Formatear", self.format),
                    ("Reconstruir", self.rebuild))
         for i, (text, cmd) in enumerate(actions):
@@ -175,6 +175,8 @@ class App:
                 self.log.see("end")
             elif kind == "drives":
                 self.show(value)
+            elif kind == "offer_rebuild":
+                self.root.after(0, self.offer_raw_rebuild)
             else:
                 self.busy = False
                 self.progress.stop()
@@ -325,6 +327,40 @@ class App:
             finally:
                 os.remove(path)
         self.action(d, "Quitar protección", build)
+
+
+    def repair_raw(self):
+        d = self.selected()
+        if not d:
+            return
+        fs = (d.get("fs") or "").strip().upper()
+        if fs != "RAW":
+            messagebox.showinfo("Reparar RAW", f"Windows informa que {d['letter']}: usa {fs or 'un sistema de archivos reconocido'}. Usa «Reparar errores» para ejecutar CHKDSK.")
+            return
+        if not messagebox.askyesno("Diagnóstico RAW", f"La unidad {d['letter']}: aparece como RAW. Primero se harán comprobaciones que no formatean ni reconstruyen el disco.\n\nSi Windows no puede reparar el sistema de archivos, podrás decidir si reconstruirlo (eso borra todos los datos). ¿Continuar?"):
+            return
+
+        def job():
+            self.write(f"--- Diagnóstico y reparación segura RAW: {d['letter']}: ---")
+            self.verify(d)
+            self.write("Comprobando nuevamente el sistema de archivos y la identidad de la unidad...")
+            current = self.verify(d)
+            current_fs = (current.get("fs") or "").strip().upper()
+            if current_fs == "RAW":
+                self.write("Windows sigue detectando el volumen como RAW.")
+                self.write("CHKDSK no puede reparar un volumen RAW; no se ha escrito ni borrado nada.")
+                self.write("La recuperación de datos debe hacerse antes de reconstruir si necesitas conservar archivos.")
+                self.q.put(("offer_rebuild", None))
+            else:
+                self.write(f"El volumen ahora aparece como {current_fs or 'sin sistema de archivos'}.")
+                self.write("Ejecutando CHKDSK /f /x. Esta operación puede modificar el sistema de archivos.")
+                self.run([os.path.join(SYS32, "chkdsk.exe"), d["letter"] + ":", "/f", "/x"])
+        self.start(job)
+
+    def offer_raw_rebuild(self):
+        if messagebox.askyesno("RAW no reparable por CHKDSK",
+            "Windows no ofrece una reparación CHKDSK para este volumen RAW. ¿Quieres abrir la reconstrucción?\n\nATENCIÓN: reconstruir elimina todas las particiones y TODOS los datos de esa unidad. Si necesitas archivos, pulsa No y recupéralos primero."):
+            self.rebuild()
 
     def rebuild(self):
         d = self.selected(need_letter=False)
