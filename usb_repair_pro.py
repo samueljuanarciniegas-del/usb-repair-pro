@@ -263,7 +263,7 @@ class App:
                 self.write(line)
         code = p.wait()
         self.write(f"Finalizado (código {code}).")
-        joined = "\\n".join(output).casefold()
+        joined = "\n".join(output).casefold()
         failure_markers = (
             "no se encontró ninguna extensión disponible",
             "no se encontro ninguna extension disponible",
