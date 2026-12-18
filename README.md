@@ -12,6 +12,9 @@ Herramienta para Windows 10 y 11 para diagnosticar y reparar unidades de almacen
 - Permite quitar el atributo de solo lectura por software.
 - Puede formatear o reconstruir una unidad que no tenga partición utilizable.
 - Prueba de lectura/escritura de archivos para ayudar a detectar errores de almacenamiento.
+- Historial persistente de hasta 5.000 eventos: operaciones iniciadas, completadas o fallidas, diagnósticos RAW y cambios observados.
+- Vigilancia automática cada 30 segundos mientras la aplicación está abierta: detecta conexiones/desconexiones, cambios de letra, sistema de archivos, estado reportado por Windows, solo lectura, capacidad y variaciones importantes del espacio libre.
+- Ventana «Ver historial» para consultar los eventos registrados.
 
 ## Seguridad importante
 - El programa excluye el disco que contiene Windows y el disco de arranque para reducir el riesgo de dañar el equipo.
@@ -21,6 +24,7 @@ Herramienta para Windows 10 y 11 para diagnosticar y reparar unidades de almacen
 - Quitar atributos ocultos no elimina malware.
 - Quitar solo lectura por software no puede reparar un bloqueo físico o un dispositivo cuya memoria se haya puesto en modo protegido por desgaste.
 - Una prueba de lectura/escritura no certifica que un disco esté sano ni reemplaza una prueba SMART del fabricante.
+- La vigilancia registra únicamente lo que Windows informa; no equivale a SMART completo, no predice fallos y no garantiza detectar todos los problemas físicos. La aplicación debe permanecer abierta para vigilar. El historial se guarda localmente en `%LOCALAPPDATA%\\USB_DISK_REPAIR_PRO\\history.json`.
 - No se puede reparar daño físico con software.
 
 ## Descargar
