@@ -1,5 +1,6 @@
 """USB & DISK REPAIR PRO - Windows 10/11 x64. Diagnóstico de unidades de datos."""
 import ctypes, hashlib, json, mmap, os, queue, shutil, subprocess, sys, tempfile, threading, time
+from datetime import datetime
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
@@ -126,6 +127,12 @@ class App:
         self.root, self.drives, self.busy = root, [], False
         self.stop = threading.Event()
         self.q = queue.Queue()
+        self.history_lock = threading.Lock()
+        self.monitoring = False
+        self.monitor_stop = threading.Event()
+        self.monitor_thread = None
+        self.last_seen = {}
+        self.history_path = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "USB_DISK_REPAIR_PRO", "history.json")
         root.title("USB & DISK REPAIR PRO 2.0" + (" (Administrador)" if is_admin() else ""))
         root.geometry("920x540")
         root.minsize(700, 450)
@@ -149,9 +156,12 @@ class App:
             bar.columnconfigure(i, weight=1)
             self.buttons.append(b)
         b = ttk.Button(bar, text="Verificar almacenamiento", command=self.check_storage)
-        b.grid(row=1, column=0, columnspan=2, sticky="ew", padx=2, pady=4)
+        b.grid(row=1, column=0, sticky="ew", padx=2, pady=4)
         self.buttons.append(b)
-        ttk.Button(bar, text="Cancelar prueba", command=self.stop.set).grid(row=1, column=2, sticky="ew", padx=2)
+        self.monitor_button = ttk.Button(bar, text="Iniciar vigilancia", command=self.toggle_monitor)
+        self.monitor_button.grid(row=1, column=1, sticky="ew", padx=2, pady=4)
+        ttk.Button(bar, text="Ver historial", command=self.show_history).grid(row=1, column=2, sticky="ew", padx=2, pady=4)
+        ttk.Button(bar, text="Cancelar prueba", command=self.stop.set).grid(row=1, column=3, sticky="ew", padx=2)
         self.fs = tk.StringVar(value="exFAT")
         ttk.Combobox(bar, textvariable=self.fs, values=("exFAT", "NTFS", "FAT32"),
                      state="readonly", width=8).grid(row=1, column=5, pady=4)
@@ -163,6 +173,117 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll()
         self.refresh()
+
+
+    def history_key(self, d):
+        return str(d.get("id") or "").strip() or f"{d.get('model','')}|{d.get('size',0)}|{d.get('bus','')}"
+
+    def record_history(self, event, d=None, details=""):
+        entry = {
+            "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "event": str(event),
+            "device": (d or {}).get("model", "Monitor"),
+            "drive": (d or {}).get("letter", ""),
+            "disk": (d or {}).get("disk", ""),
+            "identity": self.history_key(d) if d else "",
+            "filesystem": (d or {}).get("fs", ""),
+            "health": (d or {}).get("health", ""),
+            "capacity": (d or {}).get("size", 0),
+            "free": (d or {}).get("free", 0),
+            "details": str(details)
+        }
+        try:
+            os.makedirs(os.path.dirname(self.history_path), exist_ok=True)
+            with self.history_lock:
+                try:
+                    with open(self.history_path, "r", encoding="utf-8") as fh:
+                        history = json.load(fh)
+                    if not isinstance(history, list):
+                        history = []
+                except (OSError, ValueError):
+                    history = []
+                history.append(entry)
+                history = history[-5000:]
+                tmp = self.history_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(history, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp, self.history_path)
+        except Exception as exc:
+            self.write(f"No se pudo guardar el historial: {exc}")
+
+    def toggle_monitor(self):
+        if self.monitoring:
+            self.monitor_stop.set()
+            self.monitoring = False
+            self.monitor_button.configure(text="Iniciar vigilancia")
+            self.record_history("Vigilancia detenida", details="El usuario detuvo el monitor.")
+            self.write("Vigilancia USB detenida.")
+            return
+        self.monitor_stop.clear()
+        self.monitoring = True
+        self.monitor_button.configure(text="Detener vigilancia")
+        self.record_history("Vigilancia iniciada", details="Comprobación automática cada 30 segundos.")
+        self.write("Vigilancia iniciada: comprobación cada 30 segundos. La aplicación debe permanecer abierta.")
+        self.monitor_thread = threading.Thread(target=self.monitor_loop, daemon=True)
+        self.monitor_thread.start()
+
+    def monitor_loop(self):
+        while not self.monitor_stop.is_set():
+            try:
+                current = list_drives()
+                found = {self.history_key(d): d for d in current}
+                for key, d in found.items():
+                    old = self.last_seen.get(key)
+                    if old is None:
+                        self.record_history("Unidad detectada", d, "La unidad apareció durante la vigilancia.")
+                    else:
+                        fields = (("letter", "Letra"), ("fs", "Sistema de archivos"),
+                                  ("health", "Estado informado por Windows"), ("ro", "Solo lectura"),
+                                  ("size", "Capacidad"))
+                        for field, label in fields:
+                            if old.get(field) != d.get(field):
+                                self.record_history("Cambio detectado", d,
+                                    f"{label}: {old.get(field)} -> {d.get(field)}")
+                        old_free, new_free = old.get("free") or 0, d.get("free") or 0
+                        if old_free and new_free and abs(new_free-old_free) >= 1024**3:
+                            self.record_history("Cambio de espacio libre", d,
+                                f"Libre: {old_free/1024**3:.2f} GB -> {new_free/1024**3:.2f} GB")
+                for key, old in self.last_seen.items():
+                    if key not in found:
+                        self.record_history("Unidad desconectada", old,
+                                            "La unidad ya no aparece en la consulta de Windows.")
+                self.last_seen = found
+                self.q.put(("log", f"Vigilancia: {len(current)} unidad(es) revisada(s)."))
+            except Exception as exc:
+                self.record_history("Error de vigilancia", details=str(exc))
+                self.q.put(("log", f"Error de vigilancia: {exc}"))
+            self.monitor_stop.wait(30)
+
+    def show_history(self):
+        win = tk.Toplevel(self.root)
+        win.title("Historial y seguimiento de unidades")
+        win.geometry("980x430")
+        cols = ("Fecha", "Evento", "Unidad", "Modelo", "Sistema", "Estado", "Detalles")
+        tree = ttk.Treeview(win, columns=cols, show="headings")
+        widths = (145, 150, 65, 170, 80, 110, 260)
+        for col, width in zip(cols, widths):
+            tree.heading(col, text=col)
+            tree.column(col, width=width)
+        tree.pack(fill="both", expand=True, padx=8, pady=8)
+        try:
+            with self.history_lock:
+                with open(self.history_path, "r", encoding="utf-8") as fh:
+                    history = json.load(fh)
+            for item in reversed(history):
+                tree.insert("", "end", values=(
+                    item.get("time", ""), item.get("event", ""), item.get("drive", ""),
+                    item.get("device", ""), item.get("filesystem", ""), item.get("health", ""),
+                    item.get("details", "")))
+        except FileNotFoundError:
+            tree.insert("", "end", values=("", "Sin historial", "", "", "", "",
+                                           "Inicia la vigilancia para registrar eventos."))
+        except Exception as exc:
+            messagebox.showerror("Historial", f"No se pudo leer el historial: {exc}")
 
     def write(self, text):
         self.q.put(("log", text))
@@ -205,6 +326,9 @@ class App:
         if self.busy:
             messagebox.showwarning("Operación en curso", "Espera a que termine. No retires la USB.")
         else:
+            if self.monitoring:
+                self.monitor_stop.set()
+                self.monitoring = False
             self.root.destroy()
 
     def show(self, drives):
@@ -279,8 +403,14 @@ class App:
     def action(self, d, title, build):
         def job():
             self.write(f"--- {title}: disco {d['disk']} {d['letter']} ---")
-            self.verify(d)
-            build()
+            self.record_history("Operación iniciada", d, title)
+            try:
+                self.verify(d)
+                build()
+                self.record_history("Operación completada", d, title)
+            except Exception as exc:
+                self.record_history("Operación fallida", d, f"{title}: {exc}")
+                raise
             self.q.put(("drives", list_drives()))
         self.start(job)
 
